@@ -52,6 +52,17 @@ app.get('/users/:id/premium',async (req,res)=>{
   res.send(result)
 })
 
+app.patch('/users/:id/role',async(req,res)=>{
+  const id=req.params.id;
+  const query={_id:new ObjectId(id)};
+  const updatedDoc={
+    $set:{
+      role:req.body.role,
+    }
+  }
+  const result=await users
+})
+
 // jobs related apis
 // app.get('/jobs',async(req,res)=>{
 // const query={}
@@ -104,6 +115,10 @@ app.get("/jobs", async (req, res) => {
     query.category = { $regex: `^${category.trim()}$`, $options: "i" };
   }
 
+ if(req.query.recruiterId){
+  query.recruiterId=req.query.recruiterId;
+ }
+
   if (jobType) {
     query.jobType = { $regex: `^${jobType.trim()}$`, $options: "i" };
   }
@@ -151,6 +166,9 @@ app.get('/applications',async(req,res)=>{
   if(req.query.userId){
     query.userId=req.query.userId;
   }
+  if(req.query.jobId){
+    query.jobId=req.query.jobId;
+  }
 
   const cursor=applications.find(query);
   const result=await cursor.toArray();
@@ -169,6 +187,25 @@ app.post('/applications',async(req,res)=>{
   const application=req.body;
   const result=await applications.insertOne(application)
   res.send(result);
+})
+
+app.patch('/applications/:id',async(req,res)=>{
+  try{
+    const id=req.params.id;
+    const query={_id:new ObjectId(id)};
+    const updateDoc={
+      $set:{
+        status:req.body.status,
+      }
+    }
+    const result=await applications.updateOne(query,updateDoc);
+    if(result.matchedCount===0){
+      return res.status(404).send({success:false,message:'Application not found'});
+    }
+    res.send({success:true,...result});
+  }catch(err){
+    res.status(500).send({success:false,message:err.message});
+  }
 })
 
 // payment related api
