@@ -17,6 +17,11 @@ const client = new MongoClient(
   `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASSWORD}@cluster0.2rfkb4j.mongodb.net/`,
 );
 
+const myLogger=(req,res,next)=>{
+  console.log('now hitting api',req.url,req.headers)
+  next();
+}
+
 export async function connectToMongoDB() {
   try {
     await client.connect();
@@ -29,6 +34,7 @@ export async function connectToMongoDB() {
 const connectClient = await connectToMongoDB();
 const database = connectClient.db("hireloopdb");
 const users = database.collection("user");
+const sessions= database.collection("session");
 const jobs = database.collection("jobs");
 const applications = database.collection("applications");
 const payments = database.collection("payments");
@@ -37,6 +43,60 @@ app.get("/", (req, res) => {
   res.send("HIRELOOP IS WORKING!");
 });
 
+const verifyToken=async(req,res,next)=>{
+  const authHeader=req.headers.authorization;
+  if(!authHeader){
+    res.send({status:401,message:"Unauthorized"});
+    return;
+  }
+  const token =authHeader.split('')[1];
+  if(!token){
+    res.send({status:401,message:"Unauthorized"});
+    return;
+  }
+
+  const query={token};
+  const session=await sessions.findOne(query);
+  if(!session){
+    res.status(401).send({status:401,message:"Unauthorized"})
+    return;
+  }
+
+  const userId=session.userId;
+
+  const userQuery={_id:new ObjectId(userId)};
+  const user=await users.findOne(userQuery);
+  if(!user){
+    res.status(401).send({message:"Unauthorized"});
+    return;
+    
+  }
+  req.user = user;
+  next();
+}
+
+// must call this middleware after verifyToken
+const verifySeeker=async (req,res,next)=>{
+  if(req.user.role !== 'seeker'){
+    res.status(403).send({message:'Forbidden'});
+    return;
+  }
+  next();
+}
+
+const verifyRecruiter=async (req,res,next)=>{
+  if(req.user.role !=='recruiter'){
+    res.status(403).send({message:'Forbidden'});
+    return
+  }
+  next();
+}
+
+const verifyAdmin=async (req,res,next)=>{
+  if(req.user.role !=='admin'){
+    res.status(403).send({message:'Forbidden'})
+  }
+}
 // users related api
 app.get("/users", async (req, res) => {
   const cursor = users.find({});
@@ -52,15 +112,50 @@ app.get('/users/:id/premium',async (req,res)=>{
   res.send(result)
 })
 
-app.patch('/users/:id/role',async(req,res)=>{
-  const id=req.params.id;
-  const query={_id:new ObjectId(id)};
-  const updatedDoc={
-    $set:{
-      role:req.body.role,
-    }
+app.patch('/users/:id/role',verifyToken, verifyAdmin,async(req,res)=>{
+  const {role}=req.body;
+  if(!['seeker','recruiter','admin'].includes(role)){
+    return res.status(400).send({success:false,message:'Invalid role'});
   }
-  const result=await users
+  try{
+    const id=req.params.id;
+    const query={_id:new ObjectId(id)};
+    const updatedDoc={
+      $set:{
+        role,
+      }
+    }
+    const result=await users.updateOne(query,updatedDoc);
+    if(result.matchedCount===0){
+      return res.status(404).send({success:false,message:'User not found'});
+    }
+    res.send({success:true,...result});
+  }catch(err){
+    res.status(500).send({success:false,message:err.message});
+  }
+})
+
+app.patch('/users/:id/banned',async(req,res)=>{
+  const {banned}=req.body;
+  if(typeof banned!=='boolean'){
+    return res.status(400).send({success:false,message:'banned must be a boolean'});
+  }
+  try{
+    const id=req.params.id;
+    const query={_id:new ObjectId(id)};
+    const updatedDoc={
+      $set:{
+        banned,
+      }
+    }
+    const result=await users.updateOne(query,updatedDoc);
+    if(result.matchedCount===0){
+      return res.status(404).send({success:false,message:'User not found'});
+    }
+    res.send({success:true,...result});
+  }catch(err){
+    res.status(500).send({success:false,message:err.message});
+  }
 })
 
 // jobs related apis
@@ -140,7 +235,7 @@ app.get("/jobs", async (req, res) => {
   res.send(result);
 });
 
-app.post("/jobs", async (req, res) => {
+app.post("/jobs",verifyToken,verifyRecruiter, async (req, res) => {
   const job = req.body;
   const result = await jobs.insertOne(job);
   res.send(result);
@@ -160,14 +255,23 @@ app.delete("/jobs/:id", async (req, res) => {
 });
 
 // application related apis
-app.get('/applications',async(req,res)=>{
+app.get('/applications',verifyToken,verifySeeker,myLogger,async(req,res)=>{
+
+  // console.log('headers on the server',req.headers)
   const query={};
 
   if(req.query.userId){
     query.userId=req.query.userId;
   }
   if(req.query.jobId){
-    query.jobId=req.query.jobId;
+    
+    const jobQuery={_id:new ObjectId(req.query.jobId)};
+    const job=await jobs.findOne(jobQuery);
+    if(job.recruiterId !==req.user._id.toString() && req.user.role !=='admin'){
+      res.status(403).send({message:'Forbidden'});
+      return;
+    }
+     query.jobId=req.query.jobId;
   }
 
   const cursor=applications.find(query);
